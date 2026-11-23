@@ -51,6 +51,7 @@ Hotstring(":?Z:;caminho", InsertSelectedPath)
 Hotstring(":?Z:;nomes", CopyCachedSelectedFileNames)
 Hotstring(":?Z:;backup", OpenAdminPowerShellBackup)
 Hotstring(":?Z:;restore", OpenAdminPowerShellRestore)
+Hotstring(":?Z:;gbakinfo", ShowDetectedGbak)
 Hotstring(":?Z:;xml", OpenSelectedXmlViewer)
 Hotstring(":?Z:;kdxml", FindNfceXmlByClipboardKey)
 Hotstring(":?Z:;sflxml", OpenSflXmlFromClipboardKey)
@@ -360,6 +361,7 @@ UpdateLiveSuggestionTooltip()
 
         specialTextCommands := Map(
             "backup", "Backup Firebird do FDB selecionado",
+            "gbakinfo", "Mostrar gbak Firebird detectado",
             "caminho", "Inserir caminho do arquivo ou pasta selecionado",
             "copiatxt", "Copiar conteudo do arquivo textual selecionado",
             "kdxml", "Localizar XML NFC-e pela chave copiada",
@@ -815,6 +817,7 @@ ShowHelpTooltip()
     }
 
     helpText .= "`n;backup  →  Backup Firebird do FDB selecionado"
+    helpText .= "`n;gbakinfo  →  Mostrar gbak Firebird detectado"
     helpText .= "`n;caminho  →  Inserir caminho do arquivo ou pasta selecionado"
     helpText .= "`n;copiatxt  →  Copiar conteudo do arquivo textual selecionado"
     helpText .= "`n;kdxml  →  Localizar XML NFC-e pela chave copiada"
@@ -2921,10 +2924,22 @@ CaptureExplorerSelection()
 
     className := WinGetClass("ahk_id " . hwnd)
 
-    if className != "CabinetWClass" && className != "ExploreWClass"
-        return
+    path := ""
 
-    path := GetSelectedExplorerPath(hwnd)
+    ; Explorer normal.
+    if className = "CabinetWClass" || className = "ExploreWClass"
+    {
+        path := GetSelectedExplorerPath(hwnd)
+    }
+    ; Area de Trabalho.
+    else if className = "Progman" || className = "WorkerW"
+    {
+        path := GetSelectedDesktopPath(hwnd)
+    }
+    else
+    {
+        return
+    }
 
     if path = ""
         return
@@ -2957,6 +2972,119 @@ GetSelectedExplorerPath(hwnd)
     return ""
 }
 
+
+GetSelectedDesktopPath(hwnd := 0)
+{
+    ; Le o item selecionado na Area de Trabalho do Windows.
+    listHwnd := 0
+
+    ; Configuracao mais comum.
+    try listHwnd := ControlGetHwnd(
+        "SysListView321",
+        "ahk_class Progman"
+    )
+
+    ; Em algumas versoes/configuracoes do Windows o Desktop
+    ; fica hospedado em uma janela WorkerW.
+    if !listHwnd
+    {
+        try
+        {
+            workerList := WinGetList("ahk_class WorkerW")
+
+            for workerHwnd in workerList
+            {
+                try
+                {
+                    listHwnd := ControlGetHwnd(
+                        "SysListView321",
+                        "ahk_id " . workerHwnd
+                    )
+
+                    if listHwnd
+                        break
+                }
+            }
+        }
+    }
+
+    if !listHwnd
+        return ""
+
+    selectedName := ""
+
+    try
+    {
+        selectedName := Trim(
+            ListViewGetContent(
+                "Selected Col1",
+                listHwnd
+            )
+        )
+    }
+    catch
+    {
+        return ""
+    }
+
+    if selectedName = ""
+        return ""
+
+    ; Se houver varios itens selecionados, usa o primeiro.
+    if InStr(selectedName, "`n")
+        selectedName := StrSplit(selectedName, "`n")[1]
+
+    return ResolveDesktopSelectedFile(selectedName)
+}
+
+
+ResolveDesktopSelectedFile(selectedName)
+{
+    desktopFolders := [
+        A_Desktop,
+        A_DesktopCommon
+    ]
+
+    ; Primeiro tenta exatamente o nome mostrado.
+    for desktopFolder in desktopFolders
+    {
+        exactPath := desktopFolder . "\" . selectedName
+
+        if FileExist(exactPath)
+            return exactPath
+    }
+
+    ; Caso o Windows esteja ocultando extensoes conhecidas,
+    ; compara tambem pelo nome sem extensao.
+    for desktopFolder in desktopFolders
+    {
+        try
+        {
+            Loop Files desktopFolder . "\*", "FD"
+            {
+                SplitPath(
+                    A_LoopFileName,
+                    ,
+                    ,
+                    ,
+                    &nameNoExt
+                )
+
+                if A_LoopFileName = selectedName
+                    || nameNoExt = selectedName
+                {
+                    return A_LoopFileFullPath
+                }
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    return ""
+}
+
 InsertSelectedPath(*)
 {
     global LastExplorerPath
@@ -2971,6 +3099,8 @@ InsertSelectedPath(*)
 
         if className = "CabinetWClass" || className = "ExploreWClass"
             currentPath := GetSelectedExplorerPath(hwnd)
+        else if className = "Progman" || className = "WorkerW"
+            currentPath := GetSelectedDesktopPath(hwnd)
     }
 
     if currentPath = ""
@@ -2978,7 +3108,7 @@ InsertSelectedPath(*)
 
     if currentPath = ""
     {
-        ToolTip("Nenhum arquivo ou pasta selecionado no Explorer.")
+        ToolTip("Nenhum arquivo ou pasta selecionado no Explorer ou na Area de Trabalho.")
         SetTimer(() => ToolTip(), -1500)
         return
     }
@@ -3038,6 +3168,8 @@ GetCurrentOrLastExplorerPath()
 
         if className = "CabinetWClass" || className = "ExploreWClass"
             currentPath := GetSelectedExplorerPath(hwnd)
+        else if className = "Progman" || className = "WorkerW"
+            currentPath := GetSelectedDesktopPath(hwnd)
     }
 
     if currentPath = ""
@@ -3048,10 +3180,83 @@ GetCurrentOrLastExplorerPath()
 
 FindGbak()
 {
+    ; Primeiro tenta localizar o gbak da mesma instalacao
+    ; Firebird que estiver atualmente em execucao.
+    processNames := [
+        "fbserver.exe",
+        "fb_inet_server.exe",
+        "firebird.exe"
+    ]
+
+    for processName in processNames
+    {
+        pid := ProcessExist(processName)
+
+        if !pid
+            continue
+
+        try
+        {
+            exePath := ProcessGetPath(pid)
+
+            if exePath != ""
+            {
+                SplitPath(
+                    exePath,
+                    ,
+                    &exeDir
+                )
+
+                candidate := exeDir . "\gbak.exe"
+
+                if FileExist(candidate)
+                    return candidate
+
+                candidate := exeDir . "\bin\gbak.exe"
+
+                if FileExist(candidate)
+                    return candidate
+
+                SplitPath(
+                    exeDir,
+                    ,
+                    &parentDir
+                )
+
+                candidate := parentDir . "\gbak.exe"
+
+                if FileExist(candidate)
+                    return candidate
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    ; Caminhos padrao das versoes suportadas.
     candidates := [
+        ; Firebird 2.5
+        "C:\Program Files\Firebird\Firebird_2_5\bin\gbak.exe",
+        "C:\Program Files (x86)\Firebird\Firebird_2_5\bin\gbak.exe",
+
+        ; Firebird 3
         "C:\Program Files\Firebird\Firebird_3_0\gbak.exe",
+        "C:\Program Files\Firebird\Firebird_3_0\bin\gbak.exe",
+        "C:\Program Files (x86)\Firebird\Firebird_3_0\gbak.exe",
+        "C:\Program Files (x86)\Firebird\Firebird_3_0\bin\gbak.exe",
+
+        ; Firebird 4
         "C:\Program Files\Firebird\Firebird_4_0\gbak.exe",
-        "C:\Program Files\Firebird\Firebird_5_0\gbak.exe"
+        "C:\Program Files\Firebird\Firebird_4_0\bin\gbak.exe",
+        "C:\Program Files (x86)\Firebird\Firebird_4_0\gbak.exe",
+        "C:\Program Files (x86)\Firebird\Firebird_4_0\bin\gbak.exe",
+
+        ; Firebird 5
+        "C:\Program Files\Firebird\Firebird_5_0\gbak.exe",
+        "C:\Program Files\Firebird\Firebird_5_0\bin\gbak.exe",
+        "C:\Program Files (x86)\Firebird\Firebird_5_0\gbak.exe",
+        "C:\Program Files (x86)\Firebird\Firebird_5_0\bin\gbak.exe"
     ]
 
     for candidate in candidates
@@ -3063,13 +3268,35 @@ FindGbak()
     return ""
 }
 
+
+ShowDetectedGbak(*)
+{
+    gbak := FindGbak()
+
+    if gbak = ""
+    {
+        MsgBox(
+            "Nao foi encontrado gbak.exe do Firebird 2.5, 3, 4 ou 5.",
+            "GDL Macro - GBAK",
+            "Icon!"
+        )
+        return
+    }
+
+    MsgBox(
+        "gbak detectado:`n`n" . gbak,
+        "GDL Macro - GBAK",
+        "Iconi"
+    )
+}
+
 OpenAdminPowerShellBackup(*)
 {
     selectedPath := GetCurrentOrLastExplorerPath()
 
     if selectedPath = ""
     {
-        ShowGDLMessage("Selecione um arquivo FDB no Explorer.")
+        ShowGDLMessage("Selecione um arquivo FDB no Explorer ou na Area de Trabalho.")
         return
     }
 
@@ -3084,7 +3311,7 @@ OpenAdminPowerShellBackup(*)
     if gbak = ""
     {
         MsgBox(
-            "Nao foi encontrado gbak.exe do Firebird 3, 4 ou 5.",
+            "Nao foi encontrado gbak.exe do Firebird 2.5, 3, 4 ou 5.",
             "GDL Macro - Backup",
             "Icon!"
         )
@@ -3126,7 +3353,7 @@ OpenAdminPowerShellRestore(*)
 
     if selectedPath = ""
     {
-        ShowGDLMessage("Selecione um arquivo FBK no Explorer.")
+        ShowGDLMessage("Selecione um arquivo FBK no Explorer ou na Area de Trabalho.")
         return
     }
 
@@ -3141,7 +3368,7 @@ OpenAdminPowerShellRestore(*)
     if gbak = ""
     {
         MsgBox(
-            "Nao foi encontrado gbak.exe do Firebird 3, 4 ou 5.",
+            "Nao foi encontrado gbak.exe do Firebird 2.5, 3, 4 ou 5.",
             "GDL Macro - Restore",
             "Icon!"
         )
