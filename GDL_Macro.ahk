@@ -57,6 +57,9 @@ Hotstring(":?Z:;kdxml", FindNfceXmlByClipboardKey)
 Hotstring(":?Z:;sflxml", OpenSflXmlFromClipboardKey)
 Hotstring(":?Z:;copiatxt", CopySelectedTextFile)
 
+; Converte caminhos marcados com ponto e virgula em itens copiaveis.
+OnClipboardChange(GDLClipboardPathChanged)
+
 ^!t::ShowManager()
 
 
@@ -833,6 +836,7 @@ ShowHelpTooltip()
     helpText .= "`n;help  →  Mostrar todos os comandos"
 
 
+    helpText .= "`n`nCOPIA AUTOMATICA: Ctrl+C em ;C:\pasta\arquivo"
     helpText .= "`n`nAÇÕES  (;)"
 
     actionKeys := GetSortedMapKeys(
@@ -5492,4 +5496,111 @@ SetProductColumnWidths()
 
     for index, width in widths
         ProductsLV.ModifyCol(index, width)
+}
+
+; ============================================================
+; COPIA AUTOMATICA DE ARQUIVOS E PASTAS POR CAMINHO
+; ============================================================
+
+GDLClipboardPathChanged(tipo) {
+    static ocupado := false
+    if ocupado || tipo != 1
+        return
+    ; Arquivos ja copiados pelo Explorer nao devem ser convertidos novamente.
+    if DllCall("IsClipboardFormatAvailable", "UInt", 15)
+        return
+    original := A_Clipboard
+    caminhos := []
+    vistos := Map()
+    vistos.CaseSense := false
+    ; Caminhos absolutos em linhas de texto, com ou sem aspas.
+    for linha in StrSplit(original, "`n", "`r") {
+        if !RegExMatch(linha, 'i);\s*"?((?:[A-Z]:\\|\\\\)[^"\r\n]+)"?\s*$', &m)
+            continue
+        caminho := Trim(m[1], " `t")
+        if !FileExist(caminho) {
+            ToolTip("GDL: caminho nao encontrado.`n" . caminho)
+            SetTimer(() => ToolTip(), -2500)
+            return
+        }
+        if !vistos.Has(caminho) {
+            vistos[caminho] := true
+            caminhos.Push(caminho)
+        }
+    }
+    if !caminhos.Length
+        return
+    ocupado := true
+    try {
+        if A_Clipboard != original
+            return
+        if GDLCopyWindowsItems(caminhos) {
+            ToolTip("GDL: " . caminhos.Length . " item(ns) copiado(s). Use Ctrl+V.")
+            SetTimer(() => ToolTip(), -2200)
+        } else {
+            ToolTip("GDL: nao foi possivel copiar os itens.")
+            SetTimer(() => ToolTip(), -2500)
+        }
+    } finally {
+        ocupado := false
+    }
+}
+
+GDLCopyWindowsItems(caminhos) {
+    ; CF_HDROP: estrutura DROPFILES seguida de caminhos UTF-16.
+    tamanho := 22
+    for caminho in caminhos
+        tamanho += StrPut(caminho, "UTF-16") * 2
+    hDrop := DllCall("GlobalAlloc", "UInt", 0x42, "UPtr", tamanho, "Ptr")
+    if !hDrop
+        return false
+    hEffect := 0
+    aberto := false
+    try {
+        p := DllCall("GlobalLock", "Ptr", hDrop, "Ptr")
+        if !p
+            return false
+        NumPut("UInt", 20, p, 0)
+        NumPut("Int", 1, p, 16)
+        offset := 20
+        for caminho in caminhos {
+            StrPut(caminho, p + offset, StrPut(caminho, "UTF-16"), "UTF-16")
+            offset += StrPut(caminho, "UTF-16") * 2
+        }
+        DllCall("GlobalUnlock", "Ptr", hDrop)
+        ; Preferred DropEffect = COPY, nunca mover.
+        formato := DllCall("RegisterClipboardFormatW", "Str", "Preferred DropEffect", "UInt")
+        hEffect := DllCall("GlobalAlloc", "UInt", 0x42, "UPtr", 4, "Ptr")
+        if !formato || !hEffect
+            return false
+        pEffect := DllCall("GlobalLock", "Ptr", hEffect, "Ptr")
+        if !pEffect
+            return false
+        NumPut("UInt", 1, pEffect)
+        DllCall("GlobalUnlock", "Ptr", hEffect)
+        Loop 10 {
+            if DllCall("OpenClipboard", "Ptr", A_ScriptHwnd) {
+                aberto := true
+                break
+            }
+            Sleep(30)
+        }
+        if !aberto
+            return false
+        if !DllCall("EmptyClipboard")
+            return false
+        if !DllCall("SetClipboardData", "UInt", 15, "Ptr", hDrop, "Ptr")
+            return false
+        hDrop := 0 ; Windows assume a propriedade da memoria.
+        if DllCall("SetClipboardData", "UInt", formato, "Ptr", hEffect, "Ptr")
+            hEffect := 0
+        return true
+    } finally {
+        if aberto
+            DllCall("CloseClipboard")
+        if hDrop
+            DllCall("GlobalFree", "Ptr", hDrop, "Ptr")
+        if hEffect
+            DllCall("GlobalFree", "Ptr", hEffect, "Ptr")
+    }
 }
