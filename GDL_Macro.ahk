@@ -26,6 +26,11 @@ global SuggestionQuery := ""
 
 global IgnoreSuggestionInput := false
 
+; Estado da copia literal e do ultimo caminho convertido.
+global GDLPlainSequence := -1
+global GDLConvertedSequence := -1
+global GDLConvertedText := ""
+
 
 Hotstring(
     "EndChars",
@@ -61,6 +66,8 @@ Hotstring(":?Z:;copiatxt", CopySelectedTextFile)
 OnClipboardChange(GDLClipboardPathChanged)
 
 ^!t::ShowManager()
+$^+c::GDLCopyPlainText()
+$^+v::GDLPastePlainText()
 
 
 StartLiveSuggestionWatcher()
@@ -837,6 +844,8 @@ ShowHelpTooltip()
 
 
     helpText .= "`n`nCOPIA AUTOMATICA DE ARQUIVOS E PASTAS"
+    helpText .= "`nCtrl+Shift+C - Copiar somente texto"
+    helpText .= "`nCtrl+Shift+V - Colar somente texto"
     helpText .= "`n`nAÇÕES  (;)"
 
     actionKeys := GetSortedMapKeys(
@@ -5503,19 +5512,24 @@ SetProductColumnWidths()
 ; ============================================================
 
 GDLClipboardPathChanged(tipo) {
+    global GDLPlainSequence, GDLConvertedSequence, GDLConvertedText
+    global IgnoreSuggestionInput
     static ocupado := false
-    if ocupado || tipo != 1
+    if ocupado || tipo != 1 || IgnoreSuggestionInput
+        return
+    if GDLClipboardSequence() = GDLPlainSequence
         return
     ; Arquivos ja copiados pelo Explorer nao devem ser convertidos novamente.
     if DllCall("IsClipboardFormatAvailable", "UInt", 15)
         return
     original := A_Clipboard
+    originalSequence := GDLClipboardSequence()
     caminhos := []
     vistos := Map()
     vistos.CaseSense := false
     ; Caminhos absolutos em linhas de texto, com ou sem aspas.
     for linha in StrSplit(original, "`n", "`r") {
-        if !RegExMatch(linha, 'i);\s*"?((?:[A-Z]:\\|\\\\)[^"\r\n]+)"?\s*$', &m)
+        if !RegExMatch(linha, "i)\x3B\s*\x22?((?:[A-Z]:\\|\\\\)[^\x22\r\n]+)\x22?\s*$", &m)
             continue
         caminho := Trim(m[1], " `t")
         if !FileExist(caminho) {
@@ -5532,9 +5546,11 @@ GDLClipboardPathChanged(tipo) {
         return
     ocupado := true
     try {
-        if A_Clipboard != original
+        if GDLClipboardSequence() != originalSequence || A_Clipboard != original
             return
         if GDLCopyWindowsItems(caminhos) {
+            GDLConvertedText := original
+            GDLConvertedSequence := GDLClipboardSequence()
             ToolTip("GDL: " . caminhos.Length . " item(ns) copiado(s). Use Ctrl+V.")
             SetTimer(() => ToolTip(), -2200)
         } else {
@@ -5602,5 +5618,74 @@ GDLCopyWindowsItems(caminhos) {
             DllCall("GlobalFree", "Ptr", hDrop, "Ptr")
         if hEffect
             DllCall("GlobalFree", "Ptr", hEffect, "Ptr")
+    }
+}
+
+
+; ============================================================
+; COPIA E COLAGEM DE TEXTO PURO
+; ============================================================
+
+GDLClipboardSequence() {
+    return DllCall("GetClipboardSequenceNumber", "UInt")
+}
+
+GDLCopyPlainText(*) {
+    global GDLPlainSequence
+    ; Impede o callback de converter o texto durante a copia.
+    Critical("On")
+    try {
+        anterior := ClipboardAll()
+        A_Clipboard := ""
+        Send("^c")
+        if !ClipWait(1) {
+            A_Clipboard := anterior
+            GDLPlainSequence := GDLClipboardSequence()
+            return
+        }
+        texto := A_Clipboard
+        if texto = "" {
+            A_Clipboard := anterior
+            GDLPlainSequence := GDLClipboardSequence()
+            return
+        }
+        ; Atribuir texto remove formatos ricos e CF_HDROP.
+        A_Clipboard := texto
+        GDLPlainSequence := GDLClipboardSequence()
+    } finally {
+        Critical("Off")
+    }
+}
+
+GDLPastePlainText(*) {
+    global GDLPlainSequence, GDLConvertedSequence, GDLConvertedText
+    global IgnoreSuggestionInput
+    Critical("On")
+    estadoAnterior := IgnoreSuggestionInput
+    IgnoreSuggestionInput := true
+    try {
+        sequencia := GDLClipboardSequence()
+        convertido := sequencia = GDLConvertedSequence
+        texto := convertido ? GDLConvertedText : A_Clipboard
+        if texto = ""
+            return
+        ; Cola texto puro via clipboard, preservando o item original.
+        anterior := ClipboardAll()
+        try {
+            A_Clipboard := texto
+            GDLPlainSequence := GDLClipboardSequence()
+            if ClipWait(1) {
+                Send("^v")
+                Sleep(350)
+            }
+        } finally {
+            A_Clipboard := anterior
+            GDLPlainSequence := GDLClipboardSequence()
+            if convertido
+                GDLConvertedSequence := GDLPlainSequence
+        }
+    } finally {
+        IgnoreSuggestionInput := estadoAnterior
+        Critical("Off")
     }
 }
