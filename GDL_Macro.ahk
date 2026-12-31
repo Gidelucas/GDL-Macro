@@ -836,7 +836,7 @@ ShowHelpTooltip()
     helpText .= "`n;help  →  Mostrar todos os comandos"
 
 
-    helpText .= "`n`nCOPIA AUTOMATICA: Ctrl+C em " . Chr(59) . "C:\pasta\arquivo"
+    helpText .= "`n`nCOPIA AUTOMATICA DE ARQUIVOS E PASTAS"
     helpText .= "`n`nAÇÕES  (;)"
 
     actionKeys := GetSortedMapKeys(
