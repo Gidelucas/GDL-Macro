@@ -62,6 +62,13 @@ Hotstring(":?Z:;kdxml", FindNfceXmlByClipboardKey)
 Hotstring(":?Z:;sflxml", OpenSflXmlFromClipboardKey)
 Hotstring(":?Z:;copiatxt", CopySelectedTextFile)
 
+; Conversor Mermaid validado no teste independente.
+Hotstring(":?Z:;mermaid", GDLMermaidPaste.Bind("LR"))
+Hotstring(":?Z:;mermaidlr", GDLMermaidPaste.Bind("LR"))
+Hotstring(":?Z:;mermaidtd", GDLMermaidPaste.Bind("TD"))
+Hotstring(":?Z:;mermaidrl", GDLMermaidPaste.Bind("RL"))
+Hotstring(":?Z:;mermaidbt", GDLMermaidPaste.Bind("BT"))
+
 ; Converte caminhos marcados com ponto e virgula em itens copiaveis.
 OnClipboardChange(GDLClipboardPathChanged)
 
@@ -374,6 +381,11 @@ UpdateLiveSuggestionTooltip()
             "gbakinfo", "Mostrar gbak Firebird detectado",
             "caminho", "Inserir caminho do arquivo ou pasta selecionado",
             "copiatxt", "Copiar conteudo do arquivo textual selecionado",
+            "mermaid", "Converter lista para Mermaid (esquerda para direita)",
+            "mermaidlr", "Mermaid: esquerda para direita",
+            "mermaidtd", "Mermaid: cima para baixo",
+            "mermaidrl", "Mermaid: direita para esquerda",
+            "mermaidbt", "Mermaid: baixo para cima",
             "kdxml", "Localizar XML NFC-e pela chave copiada",
             "nomes", "Copiar nomes dos arquivos selecionados",
             "cancela", "Cancelar temporizadores e alarmes",
@@ -830,6 +842,11 @@ ShowHelpTooltip()
     helpText .= "`n;gbakinfo  →  Mostrar gbak Firebird detectado"
     helpText .= "`n;caminho  →  Inserir caminho do arquivo ou pasta selecionado"
     helpText .= "`n;copiatxt  →  Copiar conteudo do arquivo textual selecionado"
+    helpText .= "`n" . Chr(59) . "mermaid  →  Converter lista para Mermaid (esquerda para direita)"
+    helpText .= "`n" . Chr(59) . "mermaidlr  →  Mermaid: esquerda para direita"
+    helpText .= "`n" . Chr(59) . "mermaidtd  →  Mermaid: cima para baixo"
+    helpText .= "`n" . Chr(59) . "mermaidrl  →  Mermaid: direita para esquerda"
+    helpText .= "`n" . Chr(59) . "mermaidbt  →  Mermaid: baixo para cima"
     helpText .= "`n;kdxml  →  Localizar XML NFC-e pela chave copiada"
     helpText .= "`n;cancela  →  Cancelar temporizadores e alarmes"
     helpText .= "`n;mai  →  Texto copiado em MAIÚSCULAS"
@@ -5688,4 +5705,134 @@ GDLPastePlainText(*) {
         IgnoreSuggestionInput := estadoAnterior
         Critical("Off")
     }
+}
+
+
+; ============================================================
+; CONVERSOR MERMAID PARA OBSIDIAN
+; ============================================================
+
+; Lê a lista copiada, converte e cola o bloco completo.
+GDLMermaidPaste(direction, *)
+{
+    global GDLPlainSequence, GDLConvertedSequence, GDLConvertedText
+    global IgnoreSuggestionInput
+    try
+    {
+        ; Não modifica a área de transferência se a entrada for inválida.
+        if !ClipWait(0.5)
+            throw Error("Copie uma lista antes de executar o comando.")
+        convertido := GDLClipboardSequence() = GDLConvertedSequence
+        source := convertido ? GDLConvertedText : A_Clipboard
+        result := GDLMermaidConvert(source, direction)
+        ; Preserva todos os formatos do conteúdo original.
+        saved := ClipboardAll()
+        estadoAnterior := IgnoreSuggestionInput
+        IgnoreSuggestionInput := true
+        Critical("On")
+        try
+        {
+            A_Clipboard := result
+            GDLPlainSequence := GDLClipboardSequence()
+            if !ClipWait(1)
+                throw Error("Não foi possível preparar o resultado.")
+            ; Cola de uma vez para preservar o bloco Markdown.
+            SendEvent("^v")
+            Sleep(500)
+        }
+        finally
+        {
+            A_Clipboard := saved
+            GDLPlainSequence := GDLClipboardSequence()
+            if convertido
+                GDLConvertedSequence := GDLPlainSequence
+            IgnoreSuggestionInput := estadoAnterior
+            Critical("Off")
+        }
+    }
+    catch as err
+    {
+        MsgBox(err.Message, "GDL Mermaid", "Icon!")
+    }
+}
+
+; Reproduz parseOutline e buildMermaid do HTML original.
+GDLMermaidConvert(source, direction := "LR")
+{
+    ; Normaliza as quebras de linha.
+    source := RegExReplace(source, "\r\n?", "`n")
+    nodes := []
+    stack := []
+    lineIndex := 0
+    ; Cada Tab equivale a quatro espaços, como no HTML.
+    for raw in StrSplit(source, "`n")
+    {
+        expanded := StrReplace(raw, "`t", "    ")
+        text := Trim(expanded)
+        ; Ignora linhas vazias e comentários.
+        if text = "" || SubStr(text, 1, 2) = "//"
+            continue
+        lineIndex += 1
+        ; Mede o recuo antes de remover o marcador de lista.
+        RegExMatch(expanded, "^\s*", &indentMatch)
+        indent := StrLen(indentMatch[0])
+        text := Trim(RegExReplace(text, "^[-*+](?:\s+|$)", ""))
+        if text = ""
+            continue
+        color := ""
+        ; Valida pares de marcadores e impede mistura de cores.
+        for marker, markerColor in Map("¹", "green", "²", "red", "³", "blue")
+        {
+            cleaned := StrReplace(text, marker, "", true, &count)
+            if !count
+                continue
+            if Mod(count, 2)
+                throw Error("A linha " . lineIndex . " possui a marcação " . marker . " sem fechamento.")
+            if color != ""
+                throw Error("A linha " . lineIndex . " possui mais de uma marcação de cor.")
+            color := markerColor
+            text := Trim(cleaned)
+        }
+        ; Remove os níveis iguais ou mais profundos da pilha.
+        while stack.Length && indent <= stack[stack.Length].indent
+            stack.Pop()
+        ; O último nível restante é o pai imediato.
+        parent := stack.Length ? stack[stack.Length].id : ""
+        node := {id: "N" . nodes.Length, indent: indent, text: text, color: color, parent: parent}
+        nodes.Push(node)
+        stack.Push(node)
+    }
+    if !nodes.Length
+        throw Error("Copie pelo menos um item com texto.")
+    ; Chr(96) evita ambiguidades com o escape de crase do AHK.
+    fence := Chr(96) . Chr(96) . Chr(96)
+    result := fence . "mermaid`n"
+    result .= "%%{init: {'themeVariables': {'fontSize': '9px'}}}%%`n"
+    result .= "flowchart " . direction . "`n`n"
+    edges := ""
+    styles := ""
+    ; Gera primeiro os nós, depois as ligações e estilos.
+    for node in nodes
+    {
+        label := GDLMermaidEscape(node.text)
+        result .= "    " . node.id . "(" . Chr(34) . label . Chr(34) . ")`n"
+        if node.parent != ""
+            edges .= "    " . node.parent . " --> " . node.id . "`n"
+        if node.color != ""
+            styles .= "    style " . node.id . " color:" . node.color . "`n"
+    }
+    if edges != ""
+        result .= "`n" . edges
+    if styles != ""
+        result .= "`n" . styles
+    return result . fence
+}
+
+; Escapa os mesmos caracteres tratados pelo conversor HTML.
+GDLMermaidEscape(value)
+{
+    value := StrReplace(value, "&", "&amp;")
+    value := StrReplace(value, Chr(34), "&quot;")
+    value := StrReplace(value, "<", "&lt;")
+    return StrReplace(value, ">", "&gt;")
 }
